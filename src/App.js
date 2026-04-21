@@ -123,7 +123,7 @@ function usePointerScratch({ onScratch, disabled }) {
     const el = ref.current;
     if (!el) return undefined;
 
-    const onDown = (ev) => {
+    const onDown = async (ev) => {
       if (disabled) return;
       ev.preventDefault();
       dragging.current = true;
@@ -133,7 +133,11 @@ function usePointerScratch({ onScratch, disabled }) {
       lastSignRef.current = 0;
       reversalsRef.current = 0;
       totalTravelRef.current = 0;
-      scratchSoundArm();
+      try {
+        await scratchSoundArm();
+      } catch {
+        /* Web Audio unavailable */
+      }
       el.setPointerCapture(ev.pointerId);
     };
 
