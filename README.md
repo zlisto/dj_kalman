@@ -1,70 +1,101 @@
-# Getting Started with Create React App
+# DJ Kalman
 
-This project was bootstrapped with [Create React App](https://github.com/facebook/create-react-app).
+React + Node app: scratch a virtual turntable to generate **~30 second** music clips with **Google Lyria** (`lyria-3-clip-preview`). **Gemini** (`gemini-3-flash-preview` by default) writes each clip’s **title**, **artist**, and **Lyria prompt** using your **party theme** (measurement) and **prior clips** (dynamics)—a Kalman-style “measurement + dynamics” metaphor.
 
-## Available Scripts
+## Prerequisites
 
-In the project directory, you can run:
+- **Node.js 20+** (recommended; required by `@google/genai`)
+- A **Gemini API key** from [Google AI Studio](https://aistudio.google.com/apikey) with access to your chosen text model and **Lyria** music generation
 
-### `npm start`
+## Environment variables
 
-Runs the app in the development mode.\
-Open [http://localhost:3000](http://localhost:3000) to view it in your browser.
+Create a `.env` file in the project root (same folder as `server.mjs`). **Do not commit `.env`.**
 
-The page will reload when you make changes.\
-You may also see any lint errors in the console.
+| Variable | Required | Description |
+|----------|----------|-------------|
+| `GEMINI_API_KEY` | Yes* | API key from AI Studio |
+| `GOOGLE_API_KEY` | Yes* | Alternative name; the server accepts either |
 
-### `npm test`
+\* At least one of `GEMINI_API_KEY` or `GOOGLE_API_KEY` must be set.
 
-Launches the test runner in the interactive watch mode.\
-See the section about [running tests](https://facebook.github.io/create-react-app/docs/running-tests) for more information.
+Optional:
 
-### `npm run build`
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `GEMINI_TEXT_MODEL` | `gemini-3-flash-preview` | Model for JSON song plan (title, artist, `lyriaPrompt`) |
+| `GEMINI_MUSIC_MODEL` | `lyria-3-clip-preview` | Lyria clip model (~30s) |
+| `PORT` | `3001` | API port |
 
-Builds the app for production to the `build` folder.\
-It correctly bundles React in production mode and optimizes the build for the best performance.
+Copy from the template:
 
-The build is minified and the filenames include the hashes.\
-Your app is ready to be deployed!
+```bash
+cp .env.example .env
+# Edit .env and set GEMINI_API_KEY=...
+```
 
-See the section about [deployment](https://facebook.github.io/create-react-app/docs/deployment) for more information.
+## Install
 
-### `npm run eject`
+```bash
+npm install
+```
 
-**Note: this is a one-way operation. Once you `eject`, you can't go back!**
+## Run (development)
 
-If you aren't satisfied with the build tool and configuration choices, you can `eject` at any time. This command will remove the single build dependency from your project.
+Runs the **API on port 3001** and the **React app on port 3000** (with a proxy to the API).
 
-Instead, it will copy all the configuration files and the transitive dependencies (webpack, Babel, ESLint, etc) right into your project so you have full control over them. All of the commands except `eject` will still work, but they will point to the copied scripts so you can tweak them. At this point you're on your own.
+```bash
+npm run dev
+```
 
-You don't have to ever use `eject`. The curated feature set is suitable for small and middle deployments, and you shouldn't feel obligated to use this feature. However we understand that this tool wouldn't be useful if you couldn't customize it when you are ready for it.
+Open **http://localhost:3000**.
 
-## Learn More
+- **API only:** `npm run server` (or `node server.mjs`)
+- **Frontend only:** `npm start` (expects the API on 3001, or set `proxy` in `package.json`)
 
-You can learn more in the [Create React App documentation](https://facebook.github.io/create-react-app/docs/getting-started).
+After changing `.env`, restart the server process.
 
-To learn React, check out the [React documentation](https://reactjs.org/).
+## Run (production-style, single server)
 
-### Code Splitting
+Build the React app, then serve static files **and** `/api` from Node:
 
-This section has moved here: [https://facebook.github.io/create-react-app/docs/code-splitting](https://facebook.github.io/create-react-app/docs/code-splitting)
+```bash
+npm run build
+node server.mjs
+```
 
-### Analyzing the Bundle Size
+Open **http://localhost:3001** (or whatever `PORT` is). The server serves `build/` when that folder exists.
 
-This section has moved here: [https://facebook.github.io/create-react-app/docs/analyzing-the-bundle-size](https://facebook.github.io/create-react-app/docs/analyzing-the-bundle-size)
+## How to use the app
 
-### Making a Progressive Web App
+1. Enter a **global party theme** (optionally include duration, e.g. `90 minutes`; default party length is 60 minutes if omitted) and click **Submit theme**.
+2. **Scratch** the platter: press, drag one way, then the other, release. A procedural scratch sound plays during the drag.
+3. Each successful scratch **generates** a clip, **saves** audio under `clips/` on the server, and **appends** it to the playlist. If something is already playing, the new clip is **queued**; when a clip ends, the **next** plays automatically.
+4. Use **Play** / **Prev** / **Next** and the audio bar to control playback.
 
-This section has moved here: [https://facebook.github.io/create-react-app/docs/making-a-progressive-web-app](https://facebook.github.io/create-react-app/docs/making-a-progressive-web-app)
+Generated files live in **`clips/`** (ignored by git). Format is usually **WAV** (depends on Lyria response MIME type).
 
-### Advanced Configuration
+## Project layout
 
-This section has moved here: [https://facebook.github.io/create-react-app/docs/advanced-configuration](https://facebook.github.io/create-react-app/docs/advanced-configuration)
+- `server.mjs` — Express API: `/api/scratch`, `/api/clips/:file`, optional static `build/`
+- `src/App.js` — UI, turntable, playlist, audio queue
+- `src/scratchSound.js` — Web Audio scratch FX
 
-### Deployment
+## Scripts
 
-This section has moved here: [https://facebook.github.io/create-react-app/docs/deployment](https://facebook.github.io/create-react-app/docs/deployment)
+| Command | Description |
+|---------|-------------|
+| `npm run dev` | API + React (recommended for development) |
+| `npm run server` | API only (`node server.mjs`) |
+| `npm start` | React only (port 3000) |
+| `npm run build` | Production bundle into `build/` |
+| `npm test` | Jest / React Testing Library |
 
-### `npm run build` fails to minify
+## Troubleshooting
 
-This section has moved here: [https://facebook.github.io/create-react-app/docs/troubleshooting#npm-run-build-fails-to-minify](https://facebook.github.io/create-react-app/docs/troubleshooting#npm-run-build-fails-to-minify)
+- **Port 3001 in use:** Stop other `node server.mjs` / `npm run dev` instances, or set `PORT` in `.env`.
+- **`play()` interrupted:** The client serializes audio loads; if issues persist, avoid changing tracks faster than the browser can load.
+- **Model errors:** Confirm model IDs in AI Studio; override with `GEMINI_TEXT_MODEL` / `GEMINI_MUSIC_MODEL`.
+
+## License
+
+Use and modify for your course or project as needed.

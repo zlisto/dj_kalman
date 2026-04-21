@@ -1,8 +1,18 @@
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import App from './App';
 
-test('renders learn react link', () => {
+beforeEach(() => {
+  global.fetch = jest.fn(() =>
+    Promise.resolve({
+      json: () => Promise.resolve({ ok: true, hasKey: false }),
+    }),
+  );
+});
+
+test('renders DJ Kalman', async () => {
   render(<App />);
-  const linkElement = screen.getByText(/learn react/i);
-  expect(linkElement).toBeInTheDocument();
+  expect(screen.getByRole('heading', { name: /dj kalman/i })).toBeInTheDocument();
+  await waitFor(() => {
+    expect(screen.getByText(/API key not detected/i)).toBeInTheDocument();
+  });
 });
