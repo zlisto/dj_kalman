@@ -15,6 +15,9 @@ const MIN_TOTAL_TRAVEL = 0.35;
 
 const API_BASE = '';
 
+/** Last N seconds of a clip overlap the next, with a volume crossfade (DJ-style). */
+const CROSSFADE_SEC = 3.5;
+
 function clipSrc(clipUrl) {
   if (!clipUrl) return '';
   if (clipUrl.startsWith('http://') || clipUrl.startsWith('https://')) {
@@ -72,6 +75,7 @@ async function deckLoadAndPlay(el, clipUrl) {
   if (!el || !clipUrl) return;
   const url = clipSrc(clipUrl);
   el.pause();
+  el.volume = 1;
   el.src = url;
   try {
     await waitUntilCanPlay(el);
@@ -198,50 +202,196 @@ function usePointerScratch({ onScratch, disabled }) {
   return ref;
 }
 
+function stopAndClearAllAudio(a, b) {
+  [a, b].forEach((el) => {
+    if (!el) return;
+    el.pause();
+    el.removeAttribute('src');
+    el.volume = 1;
+  });
+}
+
 export default function App() {
   const [draftTheme, setDraftTheme] = useState('');
   const [partyTheme, setPartyTheme] = useState('');
   const [tracks, setTracks] = useState([]);
   const [playingIndex, setPlayingIndex] = useState(null);
+  const [activeDeck, setActiveDeck] = useState('a');
   const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
   const [apiOk, setApiOk] = useState(null);
-  const audioRef = useRef(null);
+  const audioARef = useRef(null);
+  const audioBRef = useRef(null);
   const tracksRef = useRef(tracks);
+  const playingIndexRef = useRef(null);
+  const activeDeckRef = useRef('a');
+  const isCrossfadingRef = useRef(false);
+  const crossfadeRafRef = useRef(null);
+  const crossfadeTokenRef = useRef(0);
+  const fadeArmedIndexRef = useRef(null);
+
+  const getDeckEl = useCallback(
+    (deck) => (deck === 'a' ? audioARef.current : audioBRef.current),
+    [],
+  );
+
+  const cancelCrossfade = useCallback(() => {
+    crossfadeTokenRef.current += 1;
+    if (crossfadeRafRef.current != null) {
+      cancelAnimationFrame(crossfadeRafRef.current);
+      crossfadeRafRef.current = null;
+    }
+    isCrossfadingRef.current = false;
+    const a = audioARef.current;
+    const b = audioBRef.current;
+    if (a) a.volume = 1;
+    if (b) b.volume = 1;
+    const inactiveEl =
+      activeDeckRef.current === 'a' ? b : a;
+    if (inactiveEl) {
+      inactiveEl.pause();
+      inactiveEl.removeAttribute('src');
+    }
+  }, []);
 
   useEffect(() => {
     tracksRef.current = tracks;
   }, [tracks]);
 
   useEffect(() => {
-    const el = audioRef.current;
-    if (!el) return undefined;
-    const onEnded = () => {
+    playingIndexRef.current = playingIndex;
+  }, [playingIndex]);
+
+  useEffect(() => {
+    activeDeckRef.current = activeDeck;
+  }, [activeDeck]);
+
+  useEffect(() => {
+    const onEnded = (ev) => {
+      const t = ev.target;
+      const active =
+        activeDeckRef.current === 'a' ? audioARef.current : audioBRef.current;
+      if (t !== active) return;
+      if (isCrossfadingRef.current) return;
       const list = tracksRef.current;
       setPlayingIndex((pi) => {
         if (pi === null || pi >= list.length - 1) {
           return pi;
         }
-        const ni = pi + 1;
-        const t = list[ni];
-        if (t?.clipUrl) {
+        const tNext = list[pi + 1];
+        if (tNext?.clipUrl) {
           void enqueueDeckAudio(async () => {
-            const a = audioRef.current;
-            if (a) {
-              try {
-                await deckLoadAndPlay(a, t.clipUrl);
-              } catch {
-                /* load or policy error — user can use controls */
-              }
+            if (isCrossfadingRef.current) return;
+            try {
+              await deckLoadAndPlay(t, tNext.clipUrl);
+            } catch {
+              /* load or policy error — user can use controls */
             }
           });
         }
-        return ni;
+        return pi + 1;
       });
     };
-    el.addEventListener('ended', onEnded);
-    return () => el.removeEventListener('ended', onEnded);
+    const a = audioARef.current;
+    const b = audioBRef.current;
+    a?.addEventListener('ended', onEnded);
+    b?.addEventListener('ended', onEnded);
+    return () => {
+      a?.removeEventListener('ended', onEnded);
+      b?.removeEventListener('ended', onEnded);
+    };
   }, []);
+
+  useEffect(() => {
+    const el = getDeckEl(activeDeck);
+    if (!el || playingIndex === null) return undefined;
+    if (playingIndexRef.current === null) return undefined;
+
+    const onTime = () => {
+      if (isCrossfadingRef.current) return;
+      const pi = playingIndexRef.current;
+      if (pi === null) return;
+      const list = tracksRef.current;
+      if (pi >= list.length - 1) return;
+      if (fadeArmedIndexRef.current === pi) return;
+      const o = getDeckEl(activeDeckRef.current);
+      if (!o || o !== el) return;
+      const d = o.duration;
+      if (!d || !isFinite(d)) return;
+      const rem = d - o.currentTime;
+      if (rem > CROSSFADE_SEC + 0.2 || rem <= 0.04) return;
+      const nextI = pi + 1;
+      const nextUrl = list[nextI]?.clipUrl;
+      if (!nextUrl) return;
+      fadeArmedIndexRef.current = pi;
+      const curDeck = activeDeckRef.current;
+      const nextDeck = curDeck === 'a' ? 'b' : 'a';
+      const outgoingDeckEl = getDeckEl(curDeck);
+      const incomingDeckEl = getDeckEl(nextDeck);
+      if (!outgoingDeckEl || !incomingDeckEl) {
+        fadeArmedIndexRef.current = null;
+        return;
+      }
+      const myToken = ++crossfadeTokenRef.current;
+      const fadeSec = Math.max(0.3, rem);
+      isCrossfadingRef.current = true;
+      (async () => {
+        incomingDeckEl.volume = 0;
+        const url = clipSrc(nextUrl);
+        incomingDeckEl.pause();
+        incomingDeckEl.src = url;
+        try {
+          await waitUntilCanPlay(incomingDeckEl);
+        } catch {
+          isCrossfadingRef.current = false;
+          fadeArmedIndexRef.current = null;
+          return;
+        }
+        if (myToken !== crossfadeTokenRef.current) {
+          isCrossfadingRef.current = false;
+          return;
+        }
+        try {
+          await incomingDeckEl.play();
+        } catch (e) {
+          if (!isPlayInterruptedError(e)) {
+            isCrossfadingRef.current = false;
+            fadeArmedIndexRef.current = null;
+          }
+          return;
+        }
+        if (myToken !== crossfadeTokenRef.current) {
+          isCrossfadingRef.current = false;
+          return;
+        }
+        const startT = performance.now();
+        const fadeMs = Math.max(250, fadeSec * 1000);
+        const tick = (now) => {
+          if (myToken !== crossfadeTokenRef.current) return;
+          const u = Math.min(1, (now - startT) / fadeMs);
+          outgoingDeckEl.volume = 1 - u;
+          incomingDeckEl.volume = u;
+          if (u < 1) {
+            crossfadeRafRef.current = requestAnimationFrame(tick);
+          } else {
+            outgoingDeckEl.pause();
+            outgoingDeckEl.removeAttribute('src');
+            outgoingDeckEl.volume = 1;
+            incomingDeckEl.volume = 1;
+            isCrossfadingRef.current = false;
+            crossfadeRafRef.current = null;
+            activeDeckRef.current = nextDeck;
+            setActiveDeck(nextDeck);
+            setPlayingIndex(nextI);
+            fadeArmedIndexRef.current = null;
+          }
+        };
+        crossfadeRafRef.current = requestAnimationFrame(tick);
+      })();
+    };
+    el.addEventListener('timeupdate', onTime);
+    return () => el.removeEventListener('timeupdate', onTime);
+  }, [activeDeck, playingIndex, getDeckEl]);
 
   useEffect(() => {
     fetch(`${API_BASE}/api/health`)
@@ -259,23 +409,35 @@ export default function App() {
     setPartyTheme(t);
     setTracks([]);
     setPlayingIndex(null);
+    cancelCrossfade();
+    fadeArmedIndexRef.current = null;
+    stopAndClearAllAudio(audioARef.current, audioBRef.current);
+    setActiveDeck('a');
+    activeDeckRef.current = 'a';
     setStatus(
       'Party locked in — scratch back-and-forth on the record to drop the next clip (~30s).',
     );
   };
 
-  const playClipAt = useCallback(async (index) => {
-    const tr = tracks[index];
-    if (!tr?.clipUrl) return;
-    setPlayingIndex(index);
-    try {
-      await enqueueDeckAudio(() => deckLoadAndPlay(audioRef.current, tr.clipUrl));
-    } catch (e) {
-      if (!isPlayInterruptedError(e)) {
-        setStatus('Playback was blocked — use the player controls to play.');
+  const playClipAt = useCallback(
+    async (index) => {
+      const tr = tracks[index];
+      if (!tr?.clipUrl) return;
+      cancelCrossfade();
+      fadeArmedIndexRef.current = null;
+      setPlayingIndex(index);
+      try {
+        await enqueueDeckAudio(() =>
+          deckLoadAndPlay(getDeckEl(activeDeckRef.current), tr.clipUrl),
+        );
+      } catch (e) {
+        if (!isPlayInterruptedError(e)) {
+          setStatus('Playback was blocked — use the player controls to play.');
+        }
       }
-    }
-  }, [tracks]);
+    },
+    [tracks, cancelCrossfade, getDeckEl],
+  );
 
   const runGeneration = useCallback(async () => {
     if (!partyTheme || busy) return;
@@ -313,13 +475,13 @@ export default function App() {
       setTracks((t) => [...t, newTrack]);
       tracksRef.current = [...tracks, newTrack];
 
-      const el = audioRef.current;
+      const cur = getDeckEl(activeDeckRef.current);
       const deckIsPlaying =
         playingIndex !== null &&
-        el &&
-        !el.paused &&
-        el.src &&
-        !el.ended;
+        cur &&
+        !cur.paused &&
+        String(cur.src || '') &&
+        !cur.ended;
 
       const elapsedMin = ((data.trackIndex + 1) * clipSec) / 60;
       const partyLine = `~${elapsedMin.toFixed(2)} min into the party`;
@@ -333,7 +495,10 @@ export default function App() {
         if (data.clipUrl) {
           try {
             await enqueueDeckAudio(() =>
-              deckLoadAndPlay(audioRef.current, data.clipUrl),
+              deckLoadAndPlay(
+                getDeckEl(activeDeckRef.current),
+                data.clipUrl,
+              ),
             );
           } catch {
             setStatus(
@@ -351,7 +516,7 @@ export default function App() {
     } finally {
       setBusy(false);
     }
-  }, [partyTheme, busy, tracks, playingIndex]);
+  }, [partyTheme, busy, tracks, playingIndex, getDeckEl]);
 
   const platterRef = usePointerScratch({
     onScratch: runGeneration,
@@ -367,11 +532,6 @@ export default function App() {
     <div className="app">
       <header className="hero">
         <h1>DJ Kalman</h1>
-        <p className="tagline">
-          Measurement = your party theme. Dynamics = every clip so far. Scratch
-          the record back-and-forth to drop the next clip — Lyria 3 Clip makes
-          about <strong>30 seconds</strong> of audio per generation.
-        </p>
         {apiOk === false && (
           <p className="warn">
             API key not detected on the server. Add{' '}
@@ -435,7 +595,9 @@ export default function App() {
         <div className="deck-inner">
           <div
             ref={platterRef}
-            className={`platter ${busy || !partyTheme ? 'platter-idle' : ''}`}
+            className={`platter ${busy || !partyTheme ? 'platter-idle' : ''} ${
+              busy ? 'platter-generating' : ''
+            }`}
             role="application"
             aria-label="Turntable platter — scratch back and forth to generate"
           >
@@ -466,12 +628,27 @@ export default function App() {
           )}
         </div>
 
-        <p className="scratch-hint">
-          {partyTheme
-            ? busy
-              ? 'Generating…'
-              : 'Press on the record, drag one way, then the other, and release.'
-            : 'Submit a party theme to unlock the platter.'}
+        <p
+          className={`scratch-hint ${partyTheme && busy ? 'scratch-hint--generating' : ''}`}
+          aria-live="polite"
+        >
+          {partyTheme ? (
+            busy ? (
+              <span className="generating-pill" aria-busy="true">
+                <span className="generating-spinner" aria-hidden />
+                <span className="generating-label">Generating</span>
+                <span className="generating-dots" aria-hidden>
+                  <span className="generating-dot" />
+                  <span className="generating-dot" />
+                  <span className="generating-dot" />
+                </span>
+              </span>
+            ) : (
+              'Press on the record, drag one way, then the other, and release.'
+            )
+          ) : (
+            'Submit a party theme to unlock the platter.'
+          )}
         </p>
       </section>
 
@@ -520,8 +697,8 @@ export default function App() {
         <p className="playlist-note muted">
           Scratching generates a clip and <strong>appends it to this queue</strong>.
           If something is already playing, the new one waits its turn; when a clip
-          ends, the next starts automatically. Files live under <code>clips/</code>{' '}
-          on the server.
+          is almost over, the next one <strong>crossfades in</strong> (DJ-style).
+          Files live under <code>clips/</code> on the server.
         </p>
         {tracks.length === 0 ? (
           <p className="muted">No clips yet.</p>
@@ -552,12 +729,28 @@ export default function App() {
             ))}
           </ol>
         )}
-        <audio
-          ref={audioRef}
-          className="deck-audio"
-          controls
-          preload="metadata"
-        />
+        <div className="deck-audio-wrap">
+          <audio
+            ref={audioARef}
+            className={
+              activeDeck === 'a' ? 'deck-audio' : 'deck-audio deck-audio--mix'
+            }
+            controls={activeDeck === 'a'}
+            playsInline
+            preload="metadata"
+            aria-label="Deck A"
+          />
+          <audio
+            ref={audioBRef}
+            className={
+              activeDeck === 'b' ? 'deck-audio' : 'deck-audio deck-audio--mix'
+            }
+            controls={activeDeck === 'b'}
+            playsInline
+            preload="metadata"
+            aria-label="Deck B"
+          />
+        </div>
         {status && <p className="status">{status}</p>}
       </section>
     </div>
